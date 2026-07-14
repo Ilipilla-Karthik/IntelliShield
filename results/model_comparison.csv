@@ -1,0 +1,6 @@
+Model,Accuracy
+Decision Tree,0.992
+Random Forest,0.9893
+Deep Neural Network,0.9193
+Attention DNN,0.96
+Hybrid Model,0.86
