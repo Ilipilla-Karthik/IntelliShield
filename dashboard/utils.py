@@ -1,5 +1,7 @@
 import os
+import sys
 import time
+import json
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -13,6 +15,13 @@ try:
     from tensorflow.keras.models import load_model
 except ImportError:
     tf = None
+
+try:
+    import plotly.graph_objects as go
+    import plotly.express as px
+except ImportError:
+    go = None
+    px = None
 
 # Expected 46 Feature Columns in the exact order of scaler training
 FEATURE_COLUMNS = [
@@ -40,7 +49,6 @@ def resolve_file_path(relative_path: str) -> str:
         full_path = os.path.join(root, relative_path)
         if os.path.exists(full_path):
             return full_path
-        # Also try stripping leading '../' if present
         if relative_path.startswith("../"):
             clean_rel = relative_path.replace("../", "", 1)
             full_path_clean = os.path.join(root, clean_rel)
@@ -71,32 +79,22 @@ def load_all_models():
     """
     models = {}
     
-    # 1. Scaler
     scaler_path = resolve_file_path("saved_models/scaler.pkl")
-    if os.path.exists(scaler_path):
-        models['scaler'] = joblib.load(scaler_path)
-    else:
-        models['scaler'] = None
+    models['scaler'] = joblib.load(scaler_path) if os.path.exists(scaler_path) else None
 
-    # 2. Label Encoder
     le_path = resolve_file_path("saved_models/label_encoder.pkl")
-    if os.path.exists(le_path):
-        models['label_encoder'] = joblib.load(le_path)
-    else:
-        models['label_encoder'] = None
+    models['label_encoder'] = joblib.load(le_path) if os.path.exists(le_path) else None
 
-    # 3. Keras Models
     for name in ['encoder', 'hybrid_model', 'dnn_model', 'attention_dnn', 'autoencoder']:
         file_path = resolve_file_path(f"saved_models/{name}.keras")
         if os.path.exists(file_path):
             try:
                 models[name] = load_model(file_path, compile=False)
-            except Exception as e:
+            except Exception:
                 models[name] = None
         else:
             models[name] = None
 
-    # 4. Scikit-Learn Models
     dt_path = resolve_file_path("saved_models/decision_tree.pkl")
     models['decision_tree'] = joblib.load(dt_path) if os.path.exists(dt_path) else None
 
@@ -117,7 +115,6 @@ def classify_threat_severity(attack_name: str, confidence: float) -> tuple:
     atk_lower = atk_str.lower()
     conf_val = float(confidence) if float(confidence) <= 1.0 else float(confidence) / 100.0
 
-    # Check if predicted class is Benign / Normal / Normal Traffic
     is_normal = any(term in atk_lower for term in ['benign', 'normal', 'normal traffic'])
     
     if is_normal:
@@ -127,7 +124,6 @@ def classify_threat_severity(attack_name: str, confidence: float) -> tuple:
         icon = "✅"
         message = "No malicious traffic detected."
     else:
-        # Determine attack family message
         if "portscan" in atk_lower or "port_scan" in atk_lower or "port scan" in atk_lower:
             message = "Port scanning activity detected."
         elif "sqlinjection" in atk_lower or "sql_injection" in atk_lower or "sql" in atk_lower:
@@ -155,30 +151,29 @@ def classify_threat_severity(attack_name: str, confidence: float) -> tuple:
         else:
             message = "Suspicious malicious activity detected."
 
-        # Determine severity and color based on confidence threshold
         if conf_val >= 0.95:
             severity = "CRITICAL"
-            color = "#EF4444"  # Red
+            color = "#EF4444"
             icon = "🚨"
             badge_cls = "badge-critical"
         elif conf_val >= 0.80:
             severity = "HIGH"
-            color = "#F97316"  # Orange
+            color = "#F97316"
             icon = "⚠️"
             badge_cls = "badge-warning"
         elif conf_val >= 0.60:
             severity = "MEDIUM"
-            color = "#EAB308"  # Yellow
+            color = "#EAB308"
             icon = "⚡"
             badge_cls = "badge-warning"
         elif conf_val >= 0.40:
             severity = "LOW"
-            color = "#3B82F6"  # Blue
+            color = "#3B82F6"
             icon = "ℹ️"
             badge_cls = "badge-info"
         else:
             severity = "SAFE"
-            color = "#22C55E"  # Green
+            color = "#22C55E"
             icon = "🛡️"
             badge_cls = "badge-active"
 
@@ -188,7 +183,7 @@ def classify_threat_severity(attack_name: str, confidence: float) -> tuple:
 def run_hybrid_prediction(input_df: pd.DataFrame):
     """
     Executes full hybrid deep learning pipeline:
-    Raw Data -> Scaler -> Autoencoder Latent Extraction (46 -> 16) -> Hybrid Neural Model -> Label Encoder -> XAI Analysis
+    Raw Data -> Scaler -> Autoencoder Latent Extraction (46 -> 16) -> Hybrid Neural Model -> Label Encoder
     """
     models = load_all_models()
 
@@ -196,48 +191,35 @@ def run_hybrid_prediction(input_df: pd.DataFrame):
         st.error("❌ Required IntelliShield model artifacts could not be loaded from `saved_models/`.")
         return None
 
-    # Prepare DataFrame & Filter columns
     df_clean = input_df.copy()
     if 'label' in df_clean.columns:
         df_clean = df_clean.drop(columns=['label'])
     if 'Label' in df_clean.columns:
         df_clean = df_clean.drop(columns=['Label'])
 
-    # Ensure all 46 required features exist
     for col in FEATURE_COLUMNS:
         if col not in df_clean.columns:
             df_clean[col] = 0.0
 
-    # Align columns to exact feature order
     df_clean = df_clean[FEATURE_COLUMNS].fillna(0.0)
-
-    # Time measurement
     start_time = time.time()
 
-    # Step 1: MinMax Scaler
     X_scaled = models['scaler'].transform(df_clean)
-
-    # Step 2: Autoencoder Feature Extraction (46 -> 16 latent dimensions)
-    X_encoded = models['encoder'].predict(X_scaled, verbose=0)
-
-    # Step 3: Hybrid Deep Model Prediction (34 classes)
-    raw_preds = models['hybrid_model'].predict(X_encoded, verbose=0)
+    X_encoded = models['encoder'](X_scaled, training=False)
+    raw_preds = models['hybrid_model'](X_encoded, training=False).numpy()
 
     inference_time_ms = (time.time() - start_time) * 1000
 
-    # Step 4: Output Decoding
     pred_indices = np.argmax(raw_preds, axis=1)
     attack_names = models['label_encoder'].inverse_transform(pred_indices)
     confidences = np.max(raw_preds, axis=1)
 
-    # Construct Results DataFrame
     results_list = []
     for i in range(len(df_clean)):
         atk = attack_names[i]
         conf = float(confidences[i])
         sev, color, badge_cls, message, icon = classify_threat_severity(atk, conf)
         
-        # Explainability score: latent vector energy & top prob
         top_prob_dist = raw_preds[i]
         top3_idx = np.argsort(top_prob_dist)[-3:][::-1]
         top3_classes = models['label_encoder'].inverse_transform(top3_idx)
@@ -282,29 +264,24 @@ def run_hybrid_prediction(input_df: pd.DataFrame):
         'results_df': results_df,
         'summary': summary,
         'raw_predictions': raw_preds,
-        'latent_features': X_encoded,
+        'latent_features': X_encoded.numpy() if hasattr(X_encoded, 'numpy') else X_encoded,
         'scaled_features': X_scaled,
         'input_df': df_clean
     }
 
 
 def load_sample_dataset(num_rows: int = 50) -> pd.DataFrame:
-    """
-    Loads test dataset sample from dataset/test/test.csv or returns synthetic sample.
-    """
+    """Loads test dataset sample or fallback."""
     test_csv_path = resolve_file_path("dataset/test/test.csv")
     if os.path.exists(test_csv_path):
         try:
-            df = pd.read_csv(test_csv_path, nrows=num_rows)
-            return df
+            return pd.read_csv(test_csv_path, nrows=num_rows)
         except Exception:
             pass
 
-    # High quality synthetic fallback with exact 46 IoT features
     np.random.seed(42)
     sample_data = {col: np.random.uniform(0, 500, num_rows) for col in FEATURE_COLUMNS}
-    df_sample = pd.DataFrame(sample_data)
-    return df_sample
+    return pd.DataFrame(sample_data)
 
 
 def render_navbar():
@@ -332,7 +309,7 @@ def render_navbar():
 
 
 def render_footer():
-    """Renders commercial SOC footer with buttons."""
+    """Renders commercial SOC footer."""
     st.markdown("---")
     col1, col2 = st.columns([2, 1])
     with col1:
@@ -350,33 +327,27 @@ def render_footer():
         </div>
         """)
 
+
 # =============================================================================
-# 🔍 SHAP Explainability Utilities — for dashboard threat cards
-# Source: IntelliShield Notebook 09 — Explainability with SHAP
+# 🔍 Robust SHAP Explainability & Visualization Utilities
 # =============================================================================
 
-# Try importing SHAP; mark as optional so dashboard runs without it
 try:
     import shap
+    import matplotlib.pyplot as plt
     _SHAP_AVAILABLE = True
 except Exception:
     shap = None
+    plt = None
     _SHAP_AVAILABLE = False
 
 
 def is_shap_available() -> bool:
-    """Returns True if SHAP library is installed and importable."""
     return _SHAP_AVAILABLE
 
 
-# ------------------------------------------------------------------
-# Universal SHAP indexing (works for both SHAP list format < 0.50 and 3D array format ≥ 0.50)
-# ------------------------------------------------------------------
 def get_shap_for_class(shap_values, sample_idx, class_idx):
-    """
-    Extract SHAP values for a specific (sample, class) pair regardless of SHAP version format.
-    Supports: OLD list format, NEW 3D array format (n_samples, n_features, n_classes).
-    """
+    """Extract SHAP values for specific sample and class across SHAP versions."""
     if shap_values is None:
         return None
     if isinstance(shap_values, list):
@@ -386,11 +357,11 @@ def get_shap_for_class(shap_values, sample_idx, class_idx):
             return shap_values[sample_idx, :, class_idx]
         elif shap_values.ndim == 2:
             return shap_values[sample_idx]
-    raise ValueError(f"Unsupported SHAP format: type={type(shap_values)} shape={getattr(shap_values, 'shape', None)}")
+    raise ValueError(f"Unsupported SHAP format shape={getattr(shap_values, 'shape', None)}")
 
 
 def get_all_shap_per_sample(shap_values, class_indices):
-    """Convert multi-class SHAP values to (n_samples, n_features) — one class per sample."""
+    """Convert multi-class SHAP values to (n_samples, n_features) matrix."""
     if shap_values is None:
         return None
     n_samples = len(class_indices)
@@ -403,7 +374,6 @@ def get_all_shap_per_sample(shap_values, class_indices):
 
 
 def get_expected_value_for_class(expected_value, class_idx):
-    """Extract base (expected) value for a specific class."""
     if expected_value is None:
         return 0.0
     if isinstance(expected_value, (list, np.ndarray)):
@@ -411,9 +381,60 @@ def get_expected_value_for_class(expected_value, class_idx):
     return float(expected_value)
 
 
-# ------------------------------------------------------------------
-# Rich Attack Metadata — family, risk, impact, mitigations
-# ------------------------------------------------------------------
+@st.cache_resource(show_spinner="Initializing SHAP KernelExplainer (k=50 background)...")
+def get_cached_shap_explainer():
+    """
+    Loads background dataset sample (k=50 k-means centroids) and initializes KernelExplainer.
+    Uses @st.cache_resource so background calculation runs only once!
+    
+    Robust prediction wrapper handles:
+      - SHAP DenseData wrappers
+      - Exact DataFrame column alignment for StandardScaler
+      - Direct functional model calls to avoid Keras .predict() shape broadcast errors
+    """
+    if not is_shap_available():
+        return None, None
+
+    models = load_all_models()
+    scaler = models.get('scaler')
+    encoder = models.get('encoder')
+    hybrid_model = models.get('hybrid_model')
+
+    if scaler is None or encoder is None or hybrid_model is None:
+        return None, None
+
+    sample_df = load_sample_dataset(num_rows=200)
+    for col in FEATURE_COLUMNS:
+        if col not in sample_df.columns:
+            sample_df[col] = 0.0
+    sample_clean = sample_df[FEATURE_COLUMNS].fillna(0.0).values
+
+    def robust_predict_pipeline(X_input) -> np.ndarray:
+        """
+        Robust prediction function supplied to SHAP.
+        Accepts perturbed samples from SHAP and returns (n_samples, 34) array.
+        """
+        if hasattr(X_input, 'data'):
+            X_input = X_input.data
+        X_arr = np.asarray(X_input, dtype=np.float32)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(1, -1)
+            
+        X_df = pd.DataFrame(X_arr, columns=FEATURE_COLUMNS)
+        X_scaled = scaler.transform(X_df)
+        X_encoded = encoder(X_scaled, training=False)
+        probs = hybrid_model(X_encoded, training=False).numpy()
+        return probs
+
+    try:
+        bg_kmeans = shap.kmeans(sample_clean, 50)
+        bg_data = bg_kmeans.data  # Raw 2D numpy array (50, 46)
+        explainer = shap.KernelExplainer(model=robust_predict_pipeline, data=bg_data, link='identity')
+        return explainer, robust_predict_pipeline
+    except Exception:
+        return None, None
+
+
 _ATTACK_META = {
     'ddos': {
         'family': 'DDoS Attack',
@@ -600,12 +621,6 @@ _NORMAL_META = {
 
 
 def classify_attack_explanation(attack_name: str, confidence: float):
-    """
-    Maps attack name + confidence → enriched severity/color/icon/risk/impact/mitigations/family.
-
-    Returns tuple:
-      (severity, color, icon, risk_text, impact_list, mitigations_list, why_text, family_name)
-    """
     atk = str(attack_name).strip().lower()
     conf = float(confidence)
 
@@ -640,31 +655,12 @@ def generate_explanation(attack_name: str,
                          confidence: float,
                          shap_values: np.ndarray,
                          feature_names: list,
-                         top_k: int = 5,
+                         top_k: int = 10,
                          print_output: bool = False) -> dict:
-    """
-    Generates a structured, human-readable explanation dict for a single prediction.
-
-    Parameters
-    ----------
-    attack_name   : Predicted attack class name
-    confidence    : Model confidence (0.0 – 1.0)
-    shap_values   : SHAP vector (n_features,) for this sample's predicted class
-    feature_names : List of feature column names
-    top_k         : Number of top contributing features to include
-    print_output  : If True, prints formatted report to stdout
-
-    Returns
-    -------
-    dict with keys: predicted_attack, attack_family, confidence, confidence_pct,
-                    severity, color, icon, why, top_features, top_feature_names,
-                    positive_features, negative_features, risk, impact, mitigations
-    """
     severity, color, icon, risk, impact, mitigations, why, family = classify_attack_explanation(
         attack_name, confidence
     )
 
-    # Feature contributions sorted by absolute SHAP value
     if shap_values is not None:
         feat_shap = list(zip(feature_names, list(map(float, shap_values))))
         feat_shap.sort(key=lambda x: abs(x[1]), reverse=True)
@@ -701,46 +697,6 @@ def generate_explanation(attack_name: str,
         'mitigations': mitigations,
     }
 
-    if print_output:
-        sep = '-' * 55
-        print(f"\n{sep}")
-        print(f" {icon}  INTELLISHIELD — PREDICTION EXPLANATION")
-        print(sep)
-        print(f" Predicted Attack : {attack_name}")
-        print(f" Attack Family    : {family}")
-        print(f" Confidence       : {confidence * 100:.2f}%")
-        print(f" Threat Level     : {severity}")
-        print(sep)
-        print(" Why did the model predict this attack?\n")
-        print(f"  {full_why}\n")
-        if top_features:
-            print(f" Top {top_k} Contributing Features:")
-            for rank, (feat, val) in enumerate(top_features, 1):
-                direction = '+' if val >= 0 else ''
-                print(f"  {rank}. {feat:<28}  {direction}{val:.4f}")
-            print()
-            print(" Feature Contribution:")
-            if pos_features:
-                print("  Positive (pushed prediction UP):")
-                for feat, val in pos_features[:3]:
-                    print(f"    ▲ {feat:<28}  +{val:.4f}")
-            if neg_features:
-                print("  Negative (pushed prediction DOWN):")
-                for feat, val in neg_features[:3]:
-                    print(f"    ▼ {feat:<28}   {val:.4f}")
-            print()
-        print(" Risk Assessment:")
-        print(f"  {risk}\n")
-        if impact:
-            print(" Possible Impact:")
-            for item in impact:
-                print(f"  • {item}")
-            print()
-        print(" Recommended Mitigation:")
-        for i, step in enumerate(mitigations, 1):
-            print(f"  {i}. {step}")
-        print(sep)
-
     return result
 
 
@@ -748,17 +704,7 @@ def generate_shap_explanation_for_dashboard(attack_name: str,
                                              confidence: float,
                                              shap_values: np.ndarray,
                                              feature_names: list,
-                                             top_k: int = 5) -> dict:
-    """
-    Dashboard-friendly wrapper — returns structured explanation dict for a single prediction.
-
-    Use this after computing SHAP values for each row; pass the returned dict to
-    Streamlit threat-card templates.
-
-    Returned dict keys:
-      predicted_attack, attack_family, confidence_pct, severity, color, icon,
-      why, top_features, positive_features, negative_features, risk, impact, mitigations
-    """
+                                             top_k: int = 10) -> dict:
     return generate_explanation(
         attack_name=attack_name,
         confidence=confidence,
@@ -769,28 +715,124 @@ def generate_shap_explanation_for_dashboard(attack_name: str,
     )
 
 
-def build_explanation_dataframe(results_df: pd.DataFrame,
-                                 batch_shap_values: list) -> pd.DataFrame:
-    """
-    Given a standard prediction results_df (from run_hybrid_prediction) plus a
-    list of per-sample SHAP vectors (for the predicted class), builds a structured
-    explanation DataFrame suitable for CSV export and dashboard display.
+# ─── Plotly Gauge Chart Helper ────────────────────────────────────────────────
+def create_confidence_gauge(confidence_pct: float, color: str = "#00BFFF", title: str = "Prediction Confidence"):
+    """Generates an interactive Plotly Donut/Gauge chart."""
+    if go is None:
+        return None
 
-    Parameters
-    ----------
-    results_df        : Output of run_hybrid_prediction()['results_df']
-    batch_shap_values : list of np.ndarray — one (n_features,) vector per record
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=confidence_pct,
+        number={'suffix': "%", 'font': {'color': '#F1F5F9', 'size': 32, 'family': 'JetBrains Mono'}},
+        title={'text': title, 'font': {'color': '#94A3B8', 'size': 13, 'family': 'Inter'}},
+        gauge={
+            'axis': {'range': [0, 100], 'tickwidth': 1, 'tickcolor': "#334155"},
+            'bar': {'color': color, 'thickness': 0.8},
+            'bgcolor': "rgba(26,35,51,0.5)",
+            'borderwidth': 1,
+            'bordercolor': "#334155",
+            'steps': [
+                {'range': [0, 40], 'color': "rgba(59, 130, 246, 0.1)"},
+                {'range': [40, 70], 'color': "rgba(234, 179, 8, 0.1)"},
+                {'range': [70, 90], 'color': "rgba(249, 115, 22, 0.1)"},
+                {'range': [90, 100], 'color': "rgba(239, 68, 68, 0.1)"}
+            ],
+        }
+    ))
+    fig.update_layout(
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        height=200,
+        margin=dict(t=30, b=10, l=30, r=30)
+    )
+    return fig
 
-    Returns
-    -------
-    pd.DataFrame with columns: Record_ID, Predicted_Attack, Attack_Family, Confidence,
-                                Threat_Level, Icon, Top_5_Features, Explanation,
-                                Risk_Assessment, Recommended_Mitigation
-    """
+
+# ─── Plotly SHAP Top 10 Horizontal Bar Chart ────────────────────────────────
+def create_shap_bar_chart_plotly(top_features: list):
+    """Generates an interactive Plotly horizontal bar chart of top feature SHAP values."""
+    if go is None or not top_features:
+        return None
+
+    feats = [f[0] for f in top_features[::-1]]
+    vals = [f[1] for f in top_features[::-1]]
+    bar_colors = ['#EF4444' if v >= 0 else '#3B82F6' for v in vals]
+    text_labels = [f"{v:+.4f}" for v in vals]
+
+    fig = go.Figure(go.Bar(
+        x=vals,
+        y=feats,
+        orientation='h',
+        marker=dict(color=bar_colors, line=dict(color='rgba(0,0,0,0)', width=0)),
+        text=text_labels,
+        textposition='outside',
+        textfont=dict(color='#F1F5F9', size=11, family='JetBrains Mono'),
+        hovertemplate='<b>%{y}</b><br>SHAP Value: %{x:+.4f}<extra></extra>'
+    ))
+
+    fig.update_layout(
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        xaxis=dict(
+            title=dict(text='SHAP Value (Impact on Prediction)', font=dict(color='#94A3B8', size=11)),
+            showgrid=True, gridcolor='rgba(255,255,255,0.06)', color='#64748B', zeroline=True, zerolinecolor='#475569'
+        ),
+        yaxis=dict(showgrid=False, color='#94A3B8', tickfont=dict(size=11, family='JetBrains Mono')),
+        margin=dict(t=10, b=30, l=10, r=60),
+        height=360,
+        font=dict(family='Inter', color='#94A3B8')
+    )
+    return fig
+
+
+# ─── Matplotlib SHAP Waterfall Plot ───────────────────────────────────────────
+def create_shap_waterfall_fig(shap_values, base_value, sample_features, feature_names, pred_name, confidence_pct):
+    if plt is None or shap is None:
+        return None
+
+    plt.figure(figsize=(10, 6))
+    explanation = shap.Explanation(
+        values=shap_values,
+        base_values=float(base_value),
+        data=sample_features,
+        feature_names=feature_names
+    )
+    shap.plots.waterfall(explanation, max_display=12, show=False)
+    plt.title(f"SHAP Waterfall Plot — {pred_name} ({confidence_pct})", fontsize=12, fontweight='bold', color='#F1F5F9', pad=12)
+    plt.tight_layout()
+    fig = plt.gcf()
+    return fig
+
+
+# ─── Matplotlib SHAP Summary Plot ──────────────────────────────────────────────
+def create_shap_summary_fig(shap_per_sample_matrix, X_global_df, feature_names):
+    if plt is None or shap is None:
+        return None
+
+    plt.figure(figsize=(10, 6))
+    shap.summary_plot(
+        shap_per_sample_matrix,
+        X_global_df,
+        feature_names=feature_names,
+        max_display=15,
+        show=False,
+        plot_type='dot',
+        color_bar_label='Feature Value'
+    )
+    plt.title("🛡️ SHAP Summary Plot — Global Dataset Feature Impact", fontsize=12, fontweight='bold', color='#F1F5F9', pad=12)
+    plt.tight_layout()
+    fig = plt.gcf()
+    return fig
+
+
+# ─── Report Export Utility Helpers ────────────────────────────────────────────
+def generate_export_report_csv(results_df: pd.DataFrame, batch_shap_values: list = None) -> bytes:
+    """Generates detailed prediction report CSV bytes."""
     fnames = FEATURE_COLUMNS
     rows = []
     for i in range(len(results_df)):
-        sv = batch_shap_values[i] if i < len(batch_shap_values) else None
+        sv = batch_shap_values[i] if (batch_shap_values and i < len(batch_shap_values)) else None
         exp = generate_shap_explanation_for_dashboard(
             attack_name=results_df.iloc[i]['Predicted_Attack'],
             confidence=float(results_df.iloc[i]['Confidence']),
@@ -798,20 +840,78 @@ def build_explanation_dataframe(results_df: pd.DataFrame,
             feature_names=fnames,
             top_k=5
         )
-        top_feat_str = ', '.join([
-            f"{f} ({'+' if v >= 0 else ''}{v:.3f})"
-            for f, v in exp['top_features']
-        ])
+        top_feat_str = ', '.join([f"{f} ({'+' if v >= 0 else ''}{v:.3f})" for f, v in exp['top_features']])
         rows.append({
             'Record_ID': results_df.iloc[i].get('Record_ID', i + 1),
-            'Predicted_Attack': exp['predicted_attack'],
-            'Attack_Family': exp['attack_family'],
+            'Predicted Attack': exp['predicted_attack'],
+            'Attack Family': exp['attack_family'],
             'Confidence': exp['confidence_pct'],
-            'Threat_Level': exp['severity'],
-            'Icon': exp['icon'],
-            'Top_5_Features': top_feat_str,
-            'Explanation': exp['why'],
-            'Risk_Assessment': exp['risk'],
-            'Recommended_Mitigation': '; '.join(exp['mitigations'][:3]),
+            'Threat Level': f"{exp['icon']} {exp['severity']}",
+            'Top 5 SHAP Features': top_feat_str,
+            'AI Explanation': exp['why'],
+            'Risk Assessment': exp['risk'],
+            'Possible Impact': '; '.join(exp['impact'][:3]),
+            'Recommended Mitigation': '; '.join(exp['mitigations'][:3]),
         })
-    return pd.DataFrame(rows)
+    df_out = pd.DataFrame(rows)
+    return df_out.to_csv(index=False).encode('utf-8')
+
+
+def generate_export_report_html(results_df: pd.DataFrame, batch_shap_values: list = None) -> str:
+    """Generates a standalone styled HTML Threat Intelligence Report."""
+    rows_html = ""
+    fnames = FEATURE_COLUMNS
+    for i in range(min(len(results_df), 20)):
+        sv = batch_shap_values[i] if (batch_shap_values and i < len(batch_shap_values)) else None
+        exp = generate_shap_explanation_for_dashboard(
+            attack_name=results_df.iloc[i]['Predicted_Attack'],
+            confidence=float(results_df.iloc[i]['Confidence']),
+            shap_values=sv,
+            feature_names=fnames,
+            top_k=5
+        )
+        top_feat_html = "".join([f"<li><b>{f}</b>: {v:+.4f}</li>" for f, v in exp['top_features']])
+        mit_html = "".join([f"<li>{m}</li>" for m in exp['mitigations']])
+
+        rows_html += f"""
+        <div style="background: #1E293B; border: 1px solid #334155; border-left: 4px solid {exp['color']}; border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="display:flex; justify-between; align-items:center;">
+                <h3>{exp['icon']} #{i+1} — {exp['predicted_attack']}</h3>
+                <span style="background:{exp['color']}22; color:{exp['color']}; padding:4px 8px; border-radius:4px; font-weight:bold;">{exp['severity']} ({exp['confidence_pct']})</span>
+            </div>
+            <p><b>Explanation:</b> {exp['why']}</p>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+                <div>
+                    <b>Top Contributing Features:</b>
+                    <ul>{top_feat_html}</ul>
+                </div>
+                <div>
+                    <b>Recommended Mitigations:</b>
+                    <ul>{mit_html}</ul>
+                </div>
+            </div>
+        </div>
+        """
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>IntelliShield Threat Intelligence Report</title>
+    <style>
+        body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #0B1220; color: #F1F5F9; padding: 24px; }}
+        h1 {{ color: #00BFFF; }}
+        .header {{ background: #1A2333; padding: 20px; border-radius: 12px; border: 1px solid #00BFFF40; margin-bottom: 24px; }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🛡️ INTELLISHIELD — THREAT INTELLIGENCE & SHAP EXPLAINABILITY REPORT</h1>
+        <p>Generated on: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')} | Engine: IntelliShield Hybrid Deep Learning v2.4</p>
+        <p>Total Records Analyzed: {len(results_df)}</p>
+    </div>
+    {rows_html}
+</body>
+</html>
+"""
+    return html
