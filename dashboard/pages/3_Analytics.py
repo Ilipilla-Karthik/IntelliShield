@@ -258,11 +258,11 @@ with feat_l:
     feat_vars_norm = feat_vars / feat_vars.max()
 
     fig_feat = go.Figure(go.Bar(
-        x=feat_vars_norm.values,
-        y=feat_vars_norm.index,
+        x=feat_vars_norm.values.tolist(),
+        y=feat_vars_norm.index.tolist(),
         orientation='h',
         marker=dict(
-            color=feat_vars_norm.values,
+            color=feat_vars_norm.values.tolist(),
             colorscale=[[0, '#1A2333'], [0.4, '#8B5CF6'], [1.0, '#00BFFF']],
             showscale=False
         ),

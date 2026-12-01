@@ -204,6 +204,8 @@ if input_df is not None:
             pred_result = run_hybrid_prediction(input_df)
             if pred_result:
                 st.session_state['pred_result'] = pred_result
+                st.session_state.pop('batch_shap_values', None)
+                st.session_state.pop('batch_shap_for_id', None)
 
     # Retrieve cached prediction result
     pred_result = st.session_state.get('pred_result', None)
@@ -498,24 +500,29 @@ if input_df is not None:
             else:
                 st.info("ℹ️ SHAP Waterfall Plot requires local SHAP value calculation.")
 
-        with tab_summary:
-            if len(results_df) > 1 and explainer is not None:
-                with st.spinner("Computing global SHAP summary plot across dataset sample..."):
+        # Compute & cache batch SHAP attributions once per prediction run (first 30 rows)
+        batch_shap_values = None
+        if explainer is not None and len(df_clean) > 0:
+            if st.session_state.get('batch_shap_for_id') != id(pred_result):
+                with st.spinner("Computing batch SHAP attributions for global summary & export reports..."):
                     sample_n = min(30, len(df_clean))
                     X_batch_raw = df_clean.iloc[:sample_n].values
-                    batch_probs = run_hybrid_prediction(df_clean.iloc[:sample_n])['raw_predictions']
-                    batch_pred_cls = np.argmax(batch_probs, axis=1)
-
+                    batch_pred_cls = np.argmax(raw_preds[:sample_n], axis=1)
                     batch_shap_raw = explainer.shap_values(X_batch_raw, nsamples=64, silent=True)
-                    shap_per_sample_mat = get_all_shap_per_sample(batch_shap_raw, batch_pred_cls)
+                    st.session_state['batch_shap_values'] = get_all_shap_per_sample(batch_shap_raw, batch_pred_cls)
+                    st.session_state['batch_shap_for_id'] = id(pred_result)
+            batch_shap_values = st.session_state.get('batch_shap_values')
 
-                    fig_sum = create_shap_summary_fig(
-                        shap_per_sample_matrix=shap_per_sample_mat,
-                        X_global_df=df_clean.iloc[:sample_n],
-                        feature_names=FEATURE_COLUMNS
-                    )
-                    if fig_sum:
-                        st.pyplot(fig_sum, use_container_width=True)
+        with tab_summary:
+            if len(results_df) > 1 and batch_shap_values is not None:
+                sample_n = len(batch_shap_values)
+                fig_sum = create_shap_summary_fig(
+                    shap_per_sample_matrix=batch_shap_values,
+                    X_global_df=df_clean.iloc[:sample_n],
+                    feature_names=FEATURE_COLUMNS
+                )
+                if fig_sum:
+                    st.pyplot(fig_sum, use_container_width=True)
             else:
                 st.info("ℹ️ SHAP Summary Plot requires a multi-sample dataset upload.")
 
@@ -589,7 +596,7 @@ if input_df is not None:
         exp_btn1, exp_btn2 = st.columns(2)
 
         with exp_btn1:
-            csv_bytes = generate_export_report_csv(results_df)
+            csv_bytes = generate_export_report_csv(results_df, batch_shap_values=batch_shap_values)
             st.download_button(
                 label="📥 Download Detailed CSV Explanation Report",
                 data=csv_bytes,
@@ -599,7 +606,7 @@ if input_df is not None:
             )
 
         with exp_btn2:
-            html_str = generate_export_report_html(results_df)
+            html_str = generate_export_report_html(results_df, batch_shap_values=batch_shap_values)
             st.download_button(
                 label="🌐 Download Formatted HTML Threat Intelligence Report",
                 data=html_str,

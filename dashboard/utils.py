@@ -799,7 +799,7 @@ def create_shap_waterfall_fig(shap_values, base_value, sample_features, feature_
         feature_names=feature_names
     )
     shap.plots.waterfall(explanation, max_display=12, show=False)
-    plt.title(f"SHAP Waterfall Plot — {pred_name} ({confidence_pct})", fontsize=12, fontweight='bold', color='#F1F5F9', pad=12)
+    plt.title(f"SHAP Waterfall Plot — {pred_name} ({confidence_pct})", fontsize=12, fontweight='bold', color='#0F172A', pad=12)
     plt.tight_layout()
     fig = plt.gcf()
     return fig
@@ -820,19 +820,19 @@ def create_shap_summary_fig(shap_per_sample_matrix, X_global_df, feature_names):
         plot_type='dot',
         color_bar_label='Feature Value'
     )
-    plt.title("🛡️ SHAP Summary Plot — Global Dataset Feature Impact", fontsize=12, fontweight='bold', color='#F1F5F9', pad=12)
+    plt.title("SHAP Summary Plot — Global Dataset Feature Impact", fontsize=12, fontweight='bold', color='#0F172A', pad=12)
     plt.tight_layout()
     fig = plt.gcf()
     return fig
 
 
 # ─── Report Export Utility Helpers ────────────────────────────────────────────
-def generate_export_report_csv(results_df: pd.DataFrame, batch_shap_values: list = None) -> bytes:
+def generate_export_report_csv(results_df: pd.DataFrame, batch_shap_values=None) -> bytes:
     """Generates detailed prediction report CSV bytes."""
     fnames = FEATURE_COLUMNS
     rows = []
     for i in range(len(results_df)):
-        sv = batch_shap_values[i] if (batch_shap_values and i < len(batch_shap_values)) else None
+        sv = batch_shap_values[i] if (batch_shap_values is not None and i < len(batch_shap_values)) else None
         exp = generate_shap_explanation_for_dashboard(
             attack_name=results_df.iloc[i]['Predicted_Attack'],
             confidence=float(results_df.iloc[i]['Confidence']),
@@ -847,7 +847,7 @@ def generate_export_report_csv(results_df: pd.DataFrame, batch_shap_values: list
             'Attack Family': exp['attack_family'],
             'Confidence': exp['confidence_pct'],
             'Threat Level': f"{exp['icon']} {exp['severity']}",
-            'Top 5 SHAP Features': top_feat_str,
+            'Top 5 SHAP Features': top_feat_str or 'Not computed (>30 row cap)',
             'AI Explanation': exp['why'],
             'Risk Assessment': exp['risk'],
             'Possible Impact': '; '.join(exp['impact'][:3]),
@@ -857,12 +857,12 @@ def generate_export_report_csv(results_df: pd.DataFrame, batch_shap_values: list
     return df_out.to_csv(index=False).encode('utf-8')
 
 
-def generate_export_report_html(results_df: pd.DataFrame, batch_shap_values: list = None) -> str:
+def generate_export_report_html(results_df: pd.DataFrame, batch_shap_values=None) -> str:
     """Generates a standalone styled HTML Threat Intelligence Report."""
     rows_html = ""
     fnames = FEATURE_COLUMNS
-    for i in range(min(len(results_df), 20)):
-        sv = batch_shap_values[i] if (batch_shap_values and i < len(batch_shap_values)) else None
+    for i in range(len(results_df)):
+        sv = batch_shap_values[i] if (batch_shap_values is not None and i < len(batch_shap_values)) else None
         exp = generate_shap_explanation_for_dashboard(
             attack_name=results_df.iloc[i]['Predicted_Attack'],
             confidence=float(results_df.iloc[i]['Confidence']),
@@ -871,11 +871,13 @@ def generate_export_report_html(results_df: pd.DataFrame, batch_shap_values: lis
             top_k=5
         )
         top_feat_html = "".join([f"<li><b>{f}</b>: {v:+.4f}</li>" for f, v in exp['top_features']])
+        if not top_feat_html:
+            top_feat_html = "<li style='color:#94A3B8;'>SHAP attribution computed for first 30 records</li>"
         mit_html = "".join([f"<li>{m}</li>" for m in exp['mitigations']])
 
         rows_html += f"""
         <div style="background: #1E293B; border: 1px solid #334155; border-left: 4px solid {exp['color']}; border-radius: 8px; padding: 16px; margin-bottom: 16px;">
-            <div style="display:flex; justify-between; align-items:center;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
                 <h3>{exp['icon']} #{i+1} — {exp['predicted_attack']}</h3>
                 <span style="background:{exp['color']}22; color:{exp['color']}; padding:4px 8px; border-radius:4px; font-weight:bold;">{exp['severity']} ({exp['confidence_pct']})</span>
             </div>

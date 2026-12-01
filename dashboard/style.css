@@ -57,6 +57,46 @@ section[data-testid="stSidebar"] {
   background: rgba(13, 22, 38, 0.95) !important;
   border-right: 1px solid var(--border-color) !important;
   backdrop-filter: blur(16px) !important;
+  color: var(--text-main) !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"] span,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] span {
+  color: #CBD5E1 !important;
+  font-weight: 500 !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"]:hover,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a:hover {
+  background: rgba(0, 191, 255, 0.12) !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"]:hover span,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a:hover span {
+  color: #00BFFF !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"][aria-current="page"],
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a[aria-current="page"] {
+  background: rgba(0, 191, 255, 0.18) !important;
+  border-left: 3px solid var(--primary) !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"][aria-current="page"] span,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a[aria-current="page"] span {
+  color: #FFFFFF !important;
+  font-weight: 700 !important;
+}
+
+header[data-testid="stHeader"] {
+  color: var(--text-main) !important;
+}
+
+header[data-testid="stHeader"] button,
+header[data-testid="stHeader"] span,
+header[data-testid="stHeader"] svg {
+  color: var(--text-main) !important;
 }
 
 section[data-testid="stSidebar"] .stMarkdown h1,
